@@ -551,6 +551,49 @@ browser's WebAssembly kernels round differently from Node's). The BraTS and both
 files built by 1.5.0 are byte-identical to the published ones, and the four new add-on files are
 the ones tested above.
 
+## 10. Version 1.7.0: batch mode, and files saved by the program
+
+- **Finding studies.** `test/unit/batchscan_test.mjs` on the folder made by
+  `test/make_batch_tree.py`: ten studies found in 145 files (one NIfTI folder per case, one folder per
+  sequence, two cases in one folder, a zip, and a DICOM study with all series mixed in one folder,
+  one image twice and a localiser); segmentations and masks left out; a missing FLAIR stays
+  missing; a nameless file taken by elimination and two equal T2 files are marked. Series, sizes and
+  role scores from the headers alone equal those from reading the whole files. Also covered: the folder
+  layout of the LUMIERE dataset, and de-identified DICOM without descriptions, dates or common study
+  identifiers, one folder per sequence and date. On the original files of PROTEAS patient P02 (483 DICOM
+  images in 13 folders, all descriptions removed), the three exams and their four sequences were
+  found from the folder names in 0.6 s.
+- **Same result as a single run.** `test/batch_test.mjs` (stand-in networks): the segmentations of a
+  NIfTI and a DICOM study written by the batch are byte for byte those exported after loading the
+  same files on their own.
+- **Failures, stopping, resuming.** In the same test a damaged study failed with a reason and the
+  rest went on; after Stop and a new start the finished studies were not run again; changed options
+  asked before replacing earlier results and left no old files behind; the folder of studies is refused
+  as results folder.
+- **Identifiers.** The DICOM study carries canary values in its patient, institution and other tags and
+  lies in a folder with a canary name. With case numbers, none of them, no study date, series description
+  or UID was found in any of the 43 result files (NIfTI and JSON contents included) other than the
+  folder name in `case_key.csv`. All requests of the page went to its own address.
+- **Real run.** The built program with its real networks ran the Raidionics tumor core model on three
+  public studies (PROTEAS P14, two exams, and TCGA-FG-6692; T1c alone, HD-BET on) in 18 minutes on two CPU
+  cores shared with other tests: 16.53, 2.34 and 9.97 cm3. The last is the volume found for that case in
+  section 8. The mask's position and largest slice agree with the review picture (right frontal, slice at
+  z 46 mm). HD-GLIO on the demo case, run as a batch with the shipped build: enhancing 7.73, non-enhancing
+  13.92, brain 1656 cm3, as in sections 5 and 6, and the T2 whose header is off by about 15 degrees is flagged.
+- **Files saved by the program.** `launcher/files_test.go`: a folder chosen for reading cannot be written to;
+  requests without the page's own origin, unknown tokens, paths that leave the folder (`..`, encoded
+  separators, links pointing outside) and names not valid on Windows are refused; a file is replaced only
+  once it is written completely; Downloads never replaces an existing file. `test/native_check.mjs` runs a
+  batch, its continuation in a new window, and the exports of a single study through the built program
+  (stand-in networks, folder dialog replaced by a stand-in): all files arrive and the browser itself saves nothing.
+- **What the browser sends when it saves.** Chrome 158 with its default settings, its connections led to a
+  local server (`vendor_server.py` in RANOmeter's tests): on writing a `.nii.gz`, `.zip`, `.xlsx` or an unknown file type
+  from a page into a chosen folder, and on an ordinary `.nii.gz` download, it posted the file name, size, SHA-256
+  and the page's address to `sb-ssl.google.com/safebrowsing/clientreport/download`. No such request
+  was made for `.json`, `.csv`, `.png` and `.pdf` files. Files written by the program cause none.
+- **Not covered.** GPU runs, runs of hundreds of studies, network drives, and what Edge sends. The folder
+  dialogs of Windows and macOS are the ones RANOmeter uses; they were not run on those systems for this version.
+
 ## Run time
 
 Demo case on the 2-core test machine, CPU (WebAssembly), no augmentation: 9 min (HD-BET

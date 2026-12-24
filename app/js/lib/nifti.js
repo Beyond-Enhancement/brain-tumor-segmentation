@@ -7,11 +7,8 @@ const DT = { 2: 'u8', 4: 'i16', 8: 'i32', 16: 'f32', 64: 'f64', 256: 'i8', 512: 
 
 export function isGzip(u8) { return u8.length > 2 && u8[0] === 0x1f && u8[1] === 0x8b; }
 
-export function readNifti(buf) {
-  let u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-  if (isGzip(u8)) u8 = gunzipSync(u8);
-  const ab = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
-  const dv = new DataView(ab);
+// The header of an uncompressed (or already decompressed) file from its first 544 bytes or more.
+function parseHeader(dv) {
   let le = true;
   let sizeof = dv.getInt32(0, true);
   if (sizeof !== 348 && sizeof !== 540) { le = false; sizeof = dv.getInt32(0, false); }
@@ -41,9 +38,24 @@ export function readNifti(buf) {
       srow: [0, 1, 2].map(r => [0, 1, 2, 3].map(c => dv.getFloat64(400 + 32 * r + 8 * c, le))),
     });
   }
-  const nd = h.dim[0];
-  const nx = h.dim[1], ny = nd > 1 ? h.dim[2] : 1, nz = nd > 2 ? h.dim[3] : 1;
-  const nt = nd > 3 ? Math.max(1, h.dim[4]) : 1;
+  return { h, le };
+}
+
+const shapeOf = h => { const nd = h.dim[0]; return { dims: [h.dim[1], nd > 1 ? h.dim[2] : 1, nd > 2 ? h.dim[3] : 1], nt: nd > 3 ? Math.max(1, h.dim[4]) : 1 }; };
+
+// Grid of a NIfTI file without reading its voxels (batch scan): { dims, affine, nt }.
+export function readNiftiHeader(u8) {
+  const { h } = parseHeader(new DataView(u8.buffer, u8.byteOffset, u8.byteLength));
+  return { ...shapeOf(h), affine: headerAffine(h) };
+}
+
+export function readNifti(buf) {
+  let u8 = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  if (isGzip(u8)) u8 = gunzipSync(u8);
+  const ab = u8.buffer.slice(u8.byteOffset, u8.byteOffset + u8.byteLength);
+  const dv = new DataView(ab);
+  const { h, le } = parseHeader(dv);
+  const { dims: [nx, ny, nz], nt } = shapeOf(h);
   const type = DT[h.datatype];
   if (!type) throw new Error('Unsupported NIfTI datatype ' + h.datatype);
   const n = nx * ny * nz;
