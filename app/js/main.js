@@ -1,4 +1,7 @@
-// Page controller: loading, sequence assignment, run, viewer, volumes, export.
+// Page controller: loading, sequence assignment, run, viewer, volumes, export. Batch mode: batch.js.
+import { initBatch } from './batch.js';
+import { program, saveToDownloads } from './lib/files.js';
+
 const $ = s => document.querySelector(s);
 const $$ = s => [...document.querySelectorAll(s)];
 const ROLES = ['T1', 'T1c', 'T2', 'FLAIR'];
@@ -19,12 +22,12 @@ let cancelFlag = null;
 
 // ---------------------------------------------------------------------------------------
 // worker
-const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+let worker = null, batch = null, modelWait = null;
 if (self.crossOriginIsolated) cancelFlag = new Int32Array(new SharedArrayBuffer(4));
-worker.postMessage({ type: 'init', cancel: cancelFlag ? cancelFlag.buffer : null });
 const pendingExports = new Map();
-worker.onmessage = ev => {
+function onWorkerMessage(ev) {
   const m = ev.data;
+  if (batch && batch.onMessage(m)) return;
   if (m.type === 'ready') { ui.env = m; showDevice(); }
   else if (m.type === 'series') onSeries(m);
   else if (m.type === 'models') onModels(m);
@@ -34,13 +37,29 @@ worker.onmessage = ev => {
     const f = pendingExports.get(m.id); pendingExports.delete(m.id);
     download(m.name, new Blob([m.bytes], { type: 'application/gzip' }));
     // the segmentation's sidecar for BrainTumIQ, saved next to it
-    if (m.sidecar) setTimeout(() => download(m.sidecar.name, new Blob([m.sidecar.text], { type: 'application/json' })), 300);
+    if (m.sidecar) setTimeout(() => download(m.sidecar.name, new Blob([m.sidecar.text], { type: 'application/json' }), true), 300);
     if (f) f();
   }
   else if (m.type === 'agreement') onAgreement(m);
   else if (m.type === 'error') onError(m);
-};
-worker.onerror = e => toast('Worker error: ' + (e.message || 'unknown'), true);
+}
+const addedModels = new Map(); // model files opened in the page, given again to a new worker
+function startWorker() {
+  if (worker) worker.terminate();
+  if (cancelFlag) Atomics.store(cancelFlag, 0, 0);
+  worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
+  worker.onmessage = onWorkerMessage;
+  worker.onerror = e => { if (!(batch && batch.crashed(e.message))) toast('Worker error: ' + (e.message || 'unknown'), true); };
+  worker.postMessage({ type: 'init', cancel: cancelFlag ? cancelFlag.buffer : null });
+}
+// a new worker, ready with the given models (batch mode)
+async function restartWorker(ids) {
+  const ready = new Promise((res, rej) => { const t = setTimeout(() => { modelWait = null; rej(new Error('The models did not load again')); }, 120000); modelWait = { ids, res: () => { clearTimeout(t); res(); } }; });
+  startWorker();
+  for (const [name, f] of addedModels) { const buffer = await f.arrayBuffer(); worker.postMessage({ type: 'addon', name, buffer }, [buffer]); }
+  await ready;
+}
+startWorker();
 
 function toast(msg, err) {
   const t = document.createElement('div');
@@ -88,6 +107,7 @@ const drop = $('#drop');
 ['dragenter', 'dragover'].forEach(t => document.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave', 'drop'].forEach(t => document.addEventListener(t, e => { e.preventDefault(); if (t === 'drop' || e.target === document.documentElement) drop.classList.remove('over'); }));
 document.addEventListener('drop', async e => {
+  if (batch.state.running || batch.state.scanning) return;
   const items = [...(e.dataTransfer.items || [])];
   const entries = items.map(it => it.webkitGetAsEntry && it.webkitGetAsEntry()).filter(Boolean);
   const files = [];
@@ -102,7 +122,7 @@ document.addEventListener('drop', async e => {
   if (entries.length) { for (const en of entries) await walk(en, ''); }
   else files.push(...e.dataTransfer.files);
   const top = entries.length === 1 ? entries[0].name : '';
-  sendFiles(files, top);
+  if (batch.state.open) batch.takeFiles(files); else sendFiles(files, top);
 });
 
 function onSeries(m) {
@@ -220,6 +240,8 @@ function modelInfo(md) {
   return md.name + (md.version ? ', ' + md.version : '') + '. Compartments: ' + comps.join(', ') + '.' + (md.license ? ' License ' + md.license + '.' : '') + ' From ' + md.source + '.';
 }
 function onModels(m) {
+  // a worker started again during a batch: wait until it has the batch's models, keep the selection
+  if (modelWait) { if (modelWait.ids.every(id => m.list.some(md => md.id === id))) { modelWait.res(); modelWait = null; } return; }
   ui.models = m.list.length ? m.list : ui.models;
   if (m.added) { const md = ui.models.find(x => x.source === m.added); if (md) ui.selModels.add(md.id); }
   for (const id of [...ui.selModels]) if (!ui.models.some(md => md.id === id)) ui.selModels.delete(id);
@@ -260,12 +282,14 @@ function updateModelNote() {
     : ms.length === 1 ? (ms[0].id === 'hdglio' ? 'Check more than one model to run them on the same prepared images and compare the results.' : modelInfo(ms[0]))
     : ms.length + ' models: they run one after the other on the same prepared images (one brain extraction, one registration), then the results can be compared.';
   if (!ui.running && document.querySelector('#steps li')) renderSteps(null);
+  if (batch) batch.render();
 }
 $('#addModelBtn').onclick = () => $('#modelInput').click();
 $('#modelInput').onchange = async e => {
   const f = e.target.files[0]; e.target.value = '';
   if (!f) return;
   toast('Checking ' + f.name + ' ...');
+  addedModels.set(f.name, f);
   const buffer = await f.arrayBuffer();
   worker.postMessage({ type: 'addon', name: f.name, buffer }, [buffer]);
 };
@@ -307,7 +331,7 @@ function updateRefLabels() {
 }
 for (const [id, key] of [['#optRefSeq', 'btsw.refSeq'], ['#optGrid', 'btsw.grid']]) {
   try { const v = localStorage.getItem(key); if (v && [...$(id).options].some(o => o.value === v)) $(id).value = v; } catch (e) { /* storage unavailable */ }
-  $(id).addEventListener('change', () => { try { localStorage.setItem(key, $(id).value); } catch (e) { /* ignore */ } updateRefLabels(); });
+  $(id).addEventListener('change', () => { try { localStorage.setItem(key, $(id).value); } catch (e) { /* ignore */ } updateRefLabels(); batch.render(); });
 }
 updateRefLabels();
 
@@ -368,12 +392,12 @@ $('#runBtn').onclick = () => {
   curStep = 'prepare'; stepStart = runStart = performance.now();
   renderSteps('prepare');
   $('#runBtn').disabled = true; $('#cancelBtn').hidden = !cancelFlag;
-  const options = {
-    models: ui.runModels.map(md => md.id), reference: (ui.runRef = effectiveRef()), isotropic: $('#optGrid').value === 'iso', skullStrip: $('#optBet').checked, register: $('#optReg').checked,
-    tta: $('#optTta').checked && !$('#optTta').disabled, device: $('#optDevice').value, avoidGpu: gpuFailedBefore(),
-  };
-  worker.postMessage({ type: 'run', assignment: { ...ui.assignment }, options });
+  worker.postMessage({ type: 'run', assignment: { ...ui.assignment }, options: runOptions(ui.runRef = effectiveRef()) });
 };
+const runOptions = reference => ({
+  models: selectedModels().map(md => md.id), reference, isotropic: $('#optGrid').value === 'iso', skullStrip: $('#optBet').checked, register: $('#optReg').checked,
+  tta: $('#optTta').checked && !$('#optTta').disabled, device: $('#optDevice').value, avoidGpu: gpuFailedBefore(),
+});
 $('#cancelBtn').onclick = () => { if (cancelFlag) Atomics.store(cancelFlag, 0, 1); };
 
 function onProgress(m) {
@@ -769,12 +793,11 @@ $('#csvBtn').onclick = () => {
   download((m.models.length > 1 ? 'model_comparison' : m.models[0].id) + '_volumes.csv', new Blob([csv], { type: 'text/csv' }));
 };
 
-function download(name, blob) {
-  const a = document.createElement('a');
-  a.href = URL.createObjectURL(blob);
-  a.download = name;
-  document.body.appendChild(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+// to the Downloads folder, written by the program (lib/files.js)
+async function download(name, blob, quiet) {
+  const used = await saveToDownloads(name, blob);
+  if (used && program.here && !quiet) toast('Saved to your Downloads folder: ' + used);
+  return used;
 }
 
 // Remember (in this browser only) that the GPU failed on this computer, so Automatic uses the CPU.
@@ -789,7 +812,65 @@ function showDevice() {
     : gpuFailedBefore() ? 'The GPU (' + (g.vendor || 'WebGPU') + ') stopped responding in an earlier run, so Automatic uses the CPU (' + ui.env.threads + ' threads). Choose GPU to try it again.'
     : 'GPU available (' + (g.vendor || 'WebGPU') + '). ' + ui.env.threads + ' CPU threads.';
 }
-window.__hdglio = { ui, nv, worker, rebuildViewer };
+window.__hdglio = { ui, nv, rebuildViewer };
+
+// ---------------------------------------------------------------------------------------
+// batch mode: what batch.js needs from this page. Options on the left apply to every study.
+const BATCH_BOXES = { batchBrain: true, batchInputs: false, batchReview: true, batchResume: true, batchSameGrid: true };
+try {
+  const v = JSON.parse(localStorage.getItem('btsw.batch') || '{}');
+  for (const [id, d] of Object.entries(BATCH_BOXES)) $('#' + id).checked = v[id] ?? d;
+  if (v.batchNames) $('#batchNames').value = v.batchNames;
+} catch (e) { /* storage unavailable */ }
+function lockOptions(on) {
+  for (const el of $$('aside.left input, aside.left select, aside.left button')) {
+    if (on) { el.dataset.was = el.disabled ? '1' : ''; el.disabled = true; } else if (el.dataset.was !== undefined) { el.disabled = el.dataset.was === '1'; delete el.dataset.was; }
+  }
+}
+batch = initBatch({
+  toast, download: (n, b) => download(n, b, true), requiredRoles, selectedModels, refSeq, restartWorker,
+  post: msg => worker.postMessage(msg),
+  options: () => runOptions(refSeq()),
+  canCancel: !!cancelFlag,
+  cancel: () => { if (cancelFlag) Atomics.store(cancelFlag, 0, 1); },
+  resetCancel: () => { if (cancelFlag) Atomics.store(cancelFlag, 0, 0); },
+  gpuFailed: v => { setGpuFailed(v); },
+  remember: () => { try { localStorage.setItem('btsw.batch', JSON.stringify({ ...Object.fromEntries(Object.keys(BATCH_BOXES).map(id => [id, $('#' + id).checked])), batchNames: $('#batchNames').value })); } catch (e) { /* ignore */ } },
+  // the study open in the single view shares the worker's memory: it is closed when a batch starts
+  leaveSingle: () => {
+    if (ui.running) { toast('Wait for the running segmentation to finish, or cancel it.', true); return false; }
+    if (ui.result && !window.confirm('Starting the batch closes the study open now (exported files are kept). Continue?')) return false;
+    closeSingle();
+    lockOptions(true); ui.running = true;
+    return true;
+  },
+  beginSteps: (models, bet, roles, ref) => {
+    ui.runModels = models; ui.runRef = ref;
+    for (const k of Object.keys(stepState)) delete stepState[k];
+    if (!bet || !needsBrain(models)) stepState.hdbet = { skip: true };
+    if (roles.length < 2) stepState.register = { skip: true };
+    curStep = 'prepare'; stepStart = performance.now(); renderSteps('prepare');
+  },
+  endSteps: ok => {
+    if (curStep) stepState[curStep] = { ...(stepState[curStep] || {}), ...(ok ? { done: true, ms: performance.now() - stepStart } : { err: true }) };
+    curStep = null; renderSteps(null);
+  },
+  batchEnded: () => { ui.running = false; lockOptions(false); ui.runModels = null; renderRoles(); showDevice(); },
+  modeChanged: on => { $('#views').hidden = on; $('#caseLabel').textContent = on ? 'Batch' : ui.result || ui.series.length ? ui.caseLabel : ''; if (!on) setTimeout(() => { try { nv.resizeListener(); } catch (e) { /* ignore */ } }, 0); },
+});
+function closeSingle() {
+  clearSeries();
+  if (!ui.result) return;
+  ui.result = null; ui.overlay = null; ui.cmpPair = null;
+  for (const k of Object.keys(images)) delete images[k];
+  try { while (nv.volumes.length) nv.removeVolume(nv.volumes[0]); nv.updateGLVolume(); } catch (e) { /* ignore */ }
+  $('#empty').hidden = false; $('#cmpSection').hidden = true; $('#cursor').textContent = '';
+  $('#volTable tbody').innerHTML = '<tr><td colspan="3" class="muted">No segmentation yet.</td></tr>';
+  $('#volMeta').textContent = ''; $('#regQC').textContent = 'Runs with the segmentation.'; $('#runInfo').textContent = '-';
+  $('#bgSel').innerHTML = $('#segSel').innerHTML = ''; $('#bgSel').disabled = $('#segSel').disabled = true;
+  for (const b of $$('[data-exp], #copyBtn, #csvBtn')) b.disabled = true;
+}
+window.__hdglio.batch = batch;
 
 // When served by the standalone launcher, hold a keep-alive stream open so the program exits
 // shortly after the last workbench window closes.
