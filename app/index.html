@@ -22,7 +22,7 @@
 
 <div class="layout">
   <aside class="left">
-    <section>
+    <section id="loadSection">
       <h2>Load a study</h2>
       <div class="drop" id="drop">
         <b>Drop a DICOM folder, .zip or NIfTI files</b>
@@ -33,9 +33,10 @@
       </div>
       <div id="loadStatus" class="muted small"></div>
       <div id="demoList" class="demos"></div>
+      <button id="batchBtn" class="wide" title="Run the checked models on a whole folder of studies, one after the other">Batch: a folder of studies ...</button>
     </section>
 
-    <section>
+    <section id="seqSection">
       <h2>Sequences</h2>
       <p class="muted small" id="rolesHint">HD-GLIO needs all four. Guessed from the series names and headers; check them.</p>
       <div id="roles" class="roles"></div>
@@ -149,7 +150,29 @@
       <p class="small warn">Research software, not a medical device. Not for clinical decision-making.</p>
     </section>
   </aside>
+
+  <section id="batch" class="batch" hidden>
+    <div class="bhead"><h2>Batch</h2><span class="muted small" id="batchModels"></span><span class="spacer"></span><button id="batchClose" class="ghost">Back to one study</button></div>
+    <div class="bfolders">
+      <span>Studies</span><button id="batchPickIn">Choose folder ...</button><b id="batchInName"></b>
+      <span>Results</span><button id="batchPickOut" title="An empty folder is best">Choose folder ...</button><b id="batchOutName"></b>
+      <input type="file" id="batchInput" webkitdirectory directory multiple hidden>
+    </div>
+    <div class="batchopts">
+      <label class="check inline" title="For each study: axial slices with the most tumor, without and with the outlines, to go through the results quickly"><input type="checkbox" id="batchReview" checked> Review picture</label>
+      <label class="check inline"><input type="checkbox" id="batchBrain" checked> Brain mask</label>
+      <label class="check inline" title="The registered images given to the models (large files)"><input type="checkbox" id="batchInputs"> Prepared inputs</label>
+      <label class="check inline" title="NIfTI files of a study that already share one grid are taken as co-registered, as when they are loaded one at a time. Untick to register them all the same."><input type="checkbox" id="batchSameGrid" checked> Skip registration on a shared grid</label>
+      <label class="check inline" title="Studies already finished in this results folder with the same images, models and options are not run again: an interrupted batch continues where it stopped"><input type="checkbox" id="batchResume" checked> Skip finished studies</label>
+      <label title="Folder names can hold patient names or numbers. Case numbers keep them out of the results; case_key.csv, saved with them, links each number to its folder.">Name results by <select id="batchNames"><option value="folder">folder name</option><option value="number">case number (with a key file)</option></select></label>
+    </div>
+    <div class="brun"><button id="batchStart" class="primary" disabled>Run studies</button><button id="batchStop" hidden>Stop</button><div id="batchProg" class="bprog" hidden></div><span id="batchNote" class="muted small"></span></div>
+    <div id="batchScroll" class="bscroll"><table id="batchTable" class="btable">
+      <thead><tr><th><input type="checkbox" id="batchAll" checked title="All"></th><th>Study</th><th>T1</th><th>T1c</th><th>T2</th><th>FLAIR</th><th>Status</th><th>Volumes, cm3</th></tr></thead><tbody></tbody>
+    </table></div>
+  </section>
 </div>
+<div id="batchPic" class="bpic" hidden><div class="cap"></div><img alt="Review picture"><div class="row"><button data-step="-1">Previous</button><button data-step="1">Next</button><span class="muted small">Arrow keys; Esc or a click closes</span></div></div>
 <script type="module" src="js/main.js"></script>
 </body>
 </html>

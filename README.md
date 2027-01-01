@@ -12,7 +12,9 @@ and FLAIR series, prepares them as the HD-GLIO instructions prescribe (reorienta
 extraction, rigid registration to a reference sequence, masking), runs the chosen model and shows
 the result on a 3-plane viewer with the compartment volumes in cm3. Several models can run on the
 same prepared images in one go and be compared, as volumes, Dice and an agreement overlay. The
-segmentations and the prepared inputs are saved as NIfTI. All processing happens on the computer
+segmentations and the prepared inputs are saved as NIfTI. **Batch mode** runs a whole folder of
+studies, one after the other, and gives the masks, a review picture of each study and one table of
+volumes. All processing happens on the computer
 it runs on.
 
 ![Workbench (v1.3.0) running the TCGA-FG-6692 demo with HD-GLIO, two add-on models listed](docs/workbench.png)
@@ -251,6 +253,63 @@ until IT approves them.
    sidecar of the same name for [BrainTumIQ](#using-the-results-in-braintumiq) (the browser may
    ask once whether the page may download several files).
 
+## Batch mode
+
+**Batch: a folder of studies ...** (under *Load a study*) runs the checked models on many studies
+without anyone at the computer.
+
+![Batch mode after a run of three studies](docs/batch.png)
+
+1. **Choose the folder of studies**, or drop it on the page. Every DICOM study in it, wherever its
+   files lie, and every folder of NIfTI files becomes one line of the table. NIfTI cases that share
+   one folder (`c1_t1.nii.gz`, `c2_t1.nii.gz`) are told apart by their names, a case with one folder
+   per sequence is put back together, and `.zip` files are looked into. De-identified DICOM without
+   series descriptions is read by its folder names (`T1C_2021-06-10`, `FLR_2021-06-10`). Existing
+   segmentations and masks are left out. Only the headers are read at this point.
+2. **Choose the results folder.** It must be a folder of its own; a new folder inside the folder of
+   studies is fine.
+3. **Check the table.** It shows the series taken for T1, T1c, T2 and FLAIR of each study. Guesses
+   that need a look are marked: a sequence assigned *by elimination*, or two series that fit
+   equally well (for example a repeated T2). Change them in the drop-downs, or click **OK** if they
+   are right. They run either way; an unconfirmed guess stays flagged in the results. A study that
+   lacks a sequence the checked models need is not run, and the table says which one is missing.
+4. **Run.** Models and processing options are those on the left and apply to every study. Keep the
+   window open (it may be minimised). The program keeps the computer from going to sleep while the
+   batch runs, but not a laptop whose lid is closed. A study that fails is reported and the rest go on. **Stop** ends the batch; running
+   it again with the same settings skips the studies already finished, also after a restart.
+
+Results folder:
+
+| File | Content |
+|---|---|
+| `volumes.csv` | One row per study, also for those that failed or were not run: status, points to check, sequences, reference, voxel size, brain volume, each model's compartment volumes in cm3 and, with several models, Dice for each pair and region. Rewritten after every study |
+| `batch_settings.json` | Program version, models and their versions, options, and what each volume column means |
+| `<study>/<model>_segmentation.nii.gz` | The segmentation, with its `.json` sidecar for BrainTumIQ: the same files as from a single run |
+| `<study>/review.png` | The axial slice with the most enhancing tumor (or tumor core, or any label), on T1c and FLAIR, without and with the outlines |
+| `<study>/hdbet_brain_mask.nii.gz` | The brain mask, if chosen; the prepared inputs can be saved too |
+| `<study>/result.json` | The study's table row and a fingerprint of the images and settings, used to skip finished studies |
+| `case_key.csv` | Only with *case numbers*: which number belongs to which folder |
+
+![Review picture of TCGA-FG-6692: T1c and FLAIR, without and with the HD-GLIO outlines](docs/batch-review.png)
+
+*The review picture of one study (TCGA-FG-6692, HD-GLIO).*
+
+**After the run**, click a picture to enlarge it and step through the studies with the arrow keys.
+The column *check* lists what deserves a look first: a sequence that turned by more than 10 degrees
+or moved by more than 20 mm in registration, a brain volume outside 800 to 2000 cm3, a study in
+which a model found nothing, and unconfirmed sequence guesses. These flags catch gross failures
+only. Every segmentation needs review.
+
+**Folder names** often hold patient names or record numbers, and the results are named after them.
+Choose *Name results by: case number* to call them `case_001`, `case_002` and so on instead; only
+`case_key.csv` then holds the folder names.
+
+Registration is skipped for a study whose NIfTI files share one voxel grid, as when it is loaded on
+its own; untick *Skip registration on a shared grid* to register these too.
+
+Without a results folder, each study's results arrive as a `.zip` in Downloads; finished studies are
+then not recognised when the batch is run again.
+
 ## Using the results in BrainTumIQ
 
 [BrainTumIQ](https://github.com/Beyond-Enhancement/BrainTumIQ) (volumetry, advanced-map
@@ -401,13 +460,25 @@ otherwise multi-threaded WebAssembly on the CPU.
 - No imaging data or patient information is sent anywhere. The program makes **no** outbound
   requests: fonts, viewer, runtime and networks are all inside the executable, and the page's
   Content-Security-Policy stops the browser from connecting anywhere but the local server.
-- The built-in server listens on `127.0.0.1` only, accepts no uploads, and refuses requests
-  addressed to any other host name. Besides its own embedded files, it reads only `.btsmodel`
-  add-on files in its own folder, by exact name.
+- The built-in server listens on `127.0.0.1` only and refuses requests addressed to any other host
+  name. Besides its own embedded files, it reads `.btsmodel` add-on files in its own folder and, for a
+  batch, the folder of studies chosen in the system's folder dialog; it writes to the results folder
+  chosen there and to the Downloads folder. Only the workbench's own page can ask it to, folders are
+  reached by a random token, and paths cannot leave them.
+- **Files are saved by the program, not by the browser** (since 1.7.0). A browser checks what a page
+  saves: Chrome's Safe Browsing sends the name, size and SHA-256 checksum of a saved `.nii.gz` to
+  Google (seen in a test; not the content). Versions before 1.7.0 saved through the browser. Their
+  file names were fixed (`hdglio_segmentation.nii.gz`) and held no patient information, but batch
+  results are named after study folders. Edge has a similar check, which was not tested. If the program
+  cannot write to Downloads, the page asks before it lets the browser save the file. macOS may ask
+  once whether the program may use the Downloads folder: allow it.
 - Output files contain no DICOM header information: file names are fixed
   (`hdglio_segmentation.nii.gz`, ...) and the NIfTI description field names only the content.
   The `.json` sidecars hold only the label meanings, the reference sequence, the voxel grid,
   the model and the workbench version.
+- Batch results hold no DICOM header information either, but they are named after the study
+  folders unless *case number* is chosen (see [Batch mode](#batch-mode)), and the review pictures
+  show the images.
 
 See [VERIFICATION.md](VERIFICATION.md) for the method and results.
 

@@ -131,3 +131,38 @@ table.vol.cmp td.na { color: var(--muted); }
 .legend span { display: inline-flex; align-items: center; gap: 5px; }
 .legend i { width: 11px; height: 11px; border-radius: 2px; display: inline-block; }
 table.vol.cmp tr.pair td { padding: 7px 4px 1px; border-bottom: 0; color: #cfd3db; }
+
+/* batch mode */
+.wide { width: 100%; margin-top: 10px; }
+.batch { grid-column: 2 / 4; display: grid; grid-template-rows: auto auto auto auto minmax(0, 1fr); gap: 10px; padding: 14px 16px; border: 0; min-width: 0; min-height: 0; }
+.layout.batchmode .center, .layout.batchmode aside.right, .layout.batchmode #seqSection, .layout.batchmode #loadSection, .layout.batchmode .row.run { display: none; }
+.bhead { display: flex; align-items: baseline; gap: 14px; }
+.bhead h2 { margin: 0; }
+.bfolders { display: grid; grid-template-columns: auto auto 1fr; gap: 6px 12px; align-items: center; justify-items: start; }
+.bfolders span { color: var(--muted); }
+.bfolders b { font-weight: 500; overflow-wrap: anywhere; }
+.batchopts { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; font-size: 13px; color: #cfd3db; }
+.batchopts select { background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px; margin-left: 6px; }
+.brun { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.bprog { display: grid; gap: 4px; min-width: 260px; font-size: 13px; }
+.bprog .bar { grid-column: auto; }
+.bscroll { overflow: auto; min-height: 0; border: 1px solid var(--line); border-radius: 7px; background: var(--panel); }
+.btable { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.btable th { position: sticky; top: 0; z-index: 1; background: var(--panel); text-align: left; font-weight: 500; color: var(--muted); font-size: 12px; padding: 7px 6px; border-bottom: 1px solid var(--line); }
+.btable td { padding: 5px 6px; border-bottom: 1px solid #222733; vertical-align: top; }
+.btable .nm { min-width: 110px; max-width: 220px; overflow-wrap: anywhere; }
+.btable select { width: 108px; background: var(--panel2); border: 1px solid var(--line); border-radius: 5px; padding: 2px 4px; font-size: 12px; }
+.btable td.opt select { opacity: 0.55; }
+.btable td.chk select { border-color: var(--accent); }
+.btable .st { min-width: 150px; max-width: 300px; }
+.btable .ok { color: var(--ok); } .btable .bad { color: var(--danger); } .btable .run { color: var(--accent2); }
+.btable tr.off { opacity: 0.45; }
+.btable tr.running td { background: #1d2029; }
+.btable .vol { min-width: 190px; }
+.btable .vol div { display: flex; gap: 10px; align-items: flex-start; }
+.btable .vol img { height: 46px; border-radius: 4px; cursor: zoom-in; flex: none; }
+.btable .mini { padding: 0 8px; font-size: 12px; }
+.bpic { position: fixed; inset: 0; z-index: 20; background: rgba(6, 8, 11, 0.93); display: grid; grid-template-rows: auto minmax(0, 1fr) auto; gap: 10px; padding: 16px; justify-items: center; }
+.bpic img { max-width: 100%; max-height: 100%; object-fit: contain; min-height: 0; }
+.bpic .cap { font-size: 13.5px; }
+@media (max-width: 1100px) { .batch { grid-column: 2; } }

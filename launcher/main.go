@@ -32,7 +32,7 @@ var siteFS embed.FS
 
 const (
 	appName   = "Brain Tumor Segmentation Workbench"
-	appVer    = "1.6.0"
+	appVer    = "1.7.0"
 	pingPath  = "/__bts/ping"
 	eventPath = "/__bts/events"
 	addonPath = "/__bts/addons" // add-on model files (*.btsmodel) found next to the executable
@@ -152,6 +152,7 @@ func main() {
 	for {
 		time.Sleep(2 * time.Second)
 		if !*stay && live.shouldExit() {
+			pickCancel()
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = srv.Shutdown(ctx)
 			cancel()
@@ -224,6 +225,14 @@ func newHandler(port int, live *liveness) http.Handler {
 			h.Set("Cache-Control", "no-store")
 			b, _ := json.Marshal(listAddons())
 			w.Write(b)
+			return
+		}
+		if r.URL.Path == awakePath {
+			serveAwake(w, r)
+			return
+		}
+		if r.URL.Path == filesPath || strings.HasPrefix(r.URL.Path, filesPath+"/") {
+			serveFiles(w, r)
 			return
 		}
 		if strings.HasPrefix(r.URL.Path, addonPath+"/") {

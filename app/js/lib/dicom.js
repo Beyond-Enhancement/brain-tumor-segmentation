@@ -44,6 +44,19 @@ export function parseFile(name, u8) {
   return { name, ds, u8 };
 }
 
+// Header only (batch scan): reads up to the pixel data, so the start of the file is enough. Returns
+// { info, frames, sop } without keeping the bytes, or null when the pixel data tag was not reached
+// (not an image, or more of the file is needed). ref: put in each frame's file field.
+export function parseHeader(u8, ref) {
+  let ds;
+  try { ds = dicomParser.parseDicom(u8, { inflater, untilTag: 'x7fe00010' }); } catch (e) { return null; }
+  if (!ds.elements.x7fe00010 || !u16(ds, 'x00280010') || !u16(ds, 'x00280011')) return null;
+  const frames = framesOf({ ds });
+  for (const fr of frames) fr.file = ref;
+  return { info: seriesInfo(ds), frames, sop: str(ds, 'x00080018') };
+}
+export const isDicom = u8 => u8.length > 132 && u8[128] === 0x44 && u8[129] === 0x49 && u8[130] === 0x43 && u8[131] === 0x4d;
+
 // Build per-frame records (one per 2D image plane) from a parsed file.
 function framesOf(f) {
   const ds = f.ds;
@@ -94,12 +107,12 @@ function seriesInfo(ds) {
 }
 
 // Group parsed files into candidate volumes.
-export function groupSeries(parsed) {
+export const groupSeries = parsed => groupHeaders(parsed.map(f => ({ info: seriesInfo(f.ds), frames: framesOf(f) })));
+export function groupHeaders(headers) {
   const groups = new Map();
-  for (const f of parsed) {
-    const info = seriesInfo(f.ds);
+  for (const { info, frames } of headers) {
     if (info.modality && info.modality !== 'MR' && info.modality !== 'OT') continue;
-    for (const fr of framesOf(f)) {
+    for (const fr of frames) {
       if (!fr.ipp || !fr.iop || !fr.ps) continue;
       const iopKey = fr.iop.map(v => v.toFixed(3)).join(',');
       const key = [info.seriesUID, iopKey, fr.rows, fr.cols, fr.echo, fr.stack].join('|');
@@ -169,11 +182,13 @@ export function describe(v) {
 // ---------------------------------------------------------------------------------------
 // Sequence role guessing. Returns scores for T1, T1c, T2, FLAIR (higher = more likely).
 
+// localisers, diffusion, perfusion, angiography and the like: never T1, T1c, T2 or FLAIR
+export const OTHER_SERIES = /loc|scout|survey|localiz|calibration|asset|cal_|aahead|mip|perf|dsc|dce|swi|swan|dwi|diff|adc|trace|tensor|dti|bold|fmri|mra|tof|angio|spect|ep2d/;
 export function roleScores(d) {
   const t = ((d.description || '') + ' ' + (d.protocol || '')).toLowerCase();
   const s = { T1: 0, T1c: 0, T2: 0, FLAIR: 0 };
   const has = re => re.test(t);
-  if (has(/loc|scout|survey|localiz|calibration|asset|cal_|aahead|mip|perf|dsc|dce|swi|swan|dwi|diff|adc|trace|tensor|dti|bold|fmri|mra|tof|angio|spect|ep2d/)) return s;
+  if (has(OTHER_SERIES)) return s;
   if (d.nTimepoints > 3) return s;
   const post = has(/post|\+c|\bgad|\bgd\b|gado|contrast|kontrast|\bce\b|t1c|t1ce|t1gd|cet1|\+gd|\bkm\b|mit km|w\/c|w c\b|enh/) || !!d.contrast;
   const pre = has(/\bpre\b|nativ|precontrast|pre-contrast|w\/o|without/);
@@ -202,7 +217,7 @@ export function nameRoleScores(name) {
   const s = { T1: 0, T1c: 0, T2: 0, FLAIR: 0 };
   const m = t.match(/_000([0-3])$/);
   if (m) { s[['T1', 'T1c', 'T2', 'FLAIR'][+m[1]]] += 10; return s; }
-  if (/flair|t2f\b|t2-?f$|[-_]t2f/.test(t)) s.FLAIR += 10;
+  if (/flair|t2f\b|t2-?f$|[-_]t2f|(^|[-_ /])(fla|flr)$/.test(t)) s.FLAIR += 10;
   else if (/t1c|t1ce|t1gd|t1\+c|t1-?post|t1_post|post|gad|\bgd\b|cet1|ct1|contrast|[-_]t1c$/.test(t)) s.T1c += 10;
   else if (/t2/.test(t)) s.T2 += 9;
   else if (/t1|mprage|t1n\b|[-_]t1n/.test(t)) s.T1 += 9;

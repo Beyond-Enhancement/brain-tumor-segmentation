@@ -11,6 +11,8 @@ import { predictRaidionics } from './lib/raidionics.js';
 import { predictAurora } from './lib/aurora.js';
 import { maskSidecar, sidecarName } from './lib/sidecar.js';
 import { Network, gpuInfo, loadOrt } from './lib/ortrun.js';
+import { scanStudies, readRefs } from './lib/batchscan.js';
+import { reviewPicture } from './lib/review.js';
 import { unzipSync, gunzipSync } from '../vendor/fflate.mjs';
 
 const BASE = new URL('../', import.meta.url).href; // app root
@@ -36,8 +38,10 @@ self.onmessage = async ev => {
     else if (m.type === 'run') await run(m.assignment, m.options);
     else if (m.type === 'export') doExport(m.what, m.id);
     else if (m.type === 'agreement') postAgreement(m.a, m.b, m.region, m.id);
+    else if (m.type === 'batchScan') await batchScan(m);
+    else if (m.type === 'batchRun') await batchRun(m);
   } catch (e) {
-    post('error', { message: e && e.message ? e.message : String(e), stage: m.type });
+    post('error', { message: e && e.message ? e.message : String(e), stage: m.type, id: m.id });
   }
 };
 
@@ -48,7 +52,10 @@ const cancelled = () => state.cancel && Atomics.load(state.cancel, 0) === 1;
 
 function isNiftiName(n) { return /\.nii(\.gz)?$/i.test(n); }
 
-async function loadFiles(files) {
+async function loadFiles(files) { sendSeries(stageFiles(files)); }
+
+// files -> state.series
+function stageFiles(files) {
   const t0 = now();
   const entries = [];
   const pushEntry = (name, u8) => {
@@ -85,7 +92,7 @@ async function loadFiles(files) {
     d.id = id;
     state.series.set(id, { id, kind: 'dicom', group: v, desc: d, scores: DCM.roleScores(d) });
   }
-  sendSeries({ nDicom, nNifti, nSkipped, ms: now() - t0 });
+  return { nDicom, nNifti, nSkipped, ms: now() - t0 };
 }
 
 function sendSeries(stats) {
@@ -263,6 +270,7 @@ const maskedInput = cfg => cfg.kind !== 'raidionics' && cfg.maskInput !== false;
 const usesBrain = cfg => cfg.kind === 'raidionics' || maskedInput(cfg);
 const labelLut = labels => { const t = new Uint8Array(256); for (const l of labels) t[l] = 1; return t; };
 
+// opt.quiet (batch): returns the result's description instead of sending the images to the page
 async function run(assignment, opt) {
   const T = { start: now() };
   const log = [];
@@ -423,15 +431,8 @@ async function run(assignment, opt) {
   state.result = { grid, gridIsNativeRef, refRole, plan: plans[refRole], rawRef: raw[refRole], onRef, inputs, inputKind, inputPrefix, inputModel, brain, results };
   const timing = { prepare: T.prepare - T.start, hdbet: T.hdbet - T.prepare, register: T.register - T.hdbet, seg: T.seg - T.register, total: T.seg - T.start };
 
-  // 7) send display volumes (uncompressed NIfTI) to the page
-  const vols = {};
-  const transfer = [];
-  const add = (k, data, dtype) => { const b = writeNifti({ dims: grid.dims, affine: grid.affine, data }, { dtype, gz: false }); vols[k] = b.buffer; transfer.push(b.buffer); };
-  for (const r of loaded) add(r, onRef[r], 'f32');
-  add('brain', brain, 'u8');
-  for (const r of results) add('seg:' + r.cfg.id, r.seg, 'u8');
-  post('result', {
-    vols, brainCm3, brainUsed: needBrain, tumorCenterMM, voxelVolume: vv, voxelSize: G.spacing(grid.affine), dims: grid.dims, reg, refRole, roles: loaded, inputs: required, inputKind, inputModel,
+  const info = {
+    brainCm3, brainUsed: needBrain, tumorCenterMM, voxelVolume: vv, voxelSize: G.spacing(grid.affine), dims: grid.dims, reg, refRole, roles: loaded, inputs: required, inputKind, inputModel,
     backend, gpu, gpuFailed: ctx.gpuFailed, usedGpu: ctx.usedGpu && !ctx.gpuFailed, timing, notes: log, tta: results.some(r => r.tta),
     models: results.map(r => {
       const c = r.cfg;
@@ -439,7 +440,17 @@ async function run(assignment, opt) {
         kind: c.kind || 'nnunet', masked: maskedInput(c), tableNote: c.tableNote || null, labels: c.labels, compartments: c.compartments, inputs: c.inputChannels, comps: r.comps, segInfo: r.segInfo, ms: r.ms, tta: r.tta };
     }),
     compare, bet: doBet ? (await loadModelConfig('hdbet')).version : null,
-  }, transfer);
+  };
+  if (opt.quiet) return info;
+
+  // 7) send display volumes (uncompressed NIfTI) to the page
+  const vols = {};
+  const transfer = [];
+  const add = (k, data, dtype) => { const b = writeNifti({ dims: grid.dims, affine: grid.affine, data }, { dtype, gz: false }); vols[k] = b.buffer; transfer.push(b.buffer); };
+  for (const r of loaded) add(r, onRef[r], 'f32');
+  add('brain', brain, 'u8');
+  for (const r of results) add('seg:' + r.cfg.id, r.seg, 'u8');
+  post('result', { vols, ...info }, transfer);
 }
 
 // Volumes of the shared regions per model, and for each pair of models and each region both have:
@@ -543,6 +554,12 @@ function toOutputGrid(data, Ctor) {
 }
 
 function doExport(what, reqId) {
+  const { name, bytes, sidecar } = exportFile(what);
+  post('export', { id: reqId, name, bytes: bytes.buffer, sidecar }, [bytes.buffer]);
+}
+
+// one exported file: { name, bytes, sidecar: { name, text } | null }
+function exportFile(what) {
   const R = state.result;
   if (!R) throw new Error('Nothing to export yet');
   let vol, dtype = 'f32', name, descrip, sidecar = null;
@@ -571,14 +588,47 @@ function doExport(what, reqId) {
     const r = what.slice(4);
     vol = toOutputGrid(R.onRef[r], Float32Array); name = 'registered_' + r.toLowerCase() + '.nii.gz'; descrip = r + ' registered to ' + R.refRole;
   } else throw new Error('Unknown export ' + what);
-  const bytes = writeNifti(vol, { dtype, gz: true, descrip });
-  post('export', { id: reqId, name, bytes: bytes.buffer, sidecar }, [bytes.buffer]);
+  return { name, bytes: writeNifti(vol, { dtype, gz: true, descrip }), sidecar };
 }
 
 function postAgreement(a, b, region, reqId) {
   const R = state.result;
   const bytes = writeNifti({ dims: R.grid.dims, affine: R.grid.affine, data: agreementMap(a, b, region) }, { dtype: 'u8', gz: false });
   post('agreement', { id: reqId, key: a + ':' + b + ':' + region, bytes: bytes.buffer }, [bytes.buffer]);
+}
+
+// ---------------------------------------------------------------------------------------
+// Batch: many studies, one after the other, through the same steps as a single one
+
+async function batchScan(m) {
+  const { studies, stats } = await scanStudies(m.sources, { stop: cancelled, onProgress: (d, n, k) => post('batchProgress', { done: d, total: n, found: k }) });
+  post('batchStudies', { id: m.id, studies, stats });
+}
+
+// m: { id, refs, assignment, options, save: { brain, inputs, review }, title }. Replies batchResult:
+// the files to write and the result's description. Reads only the files of the assigned series.
+async function batchRun(m) {
+  state.series.clear(); state.parsedDicom = []; state.result = null;
+  try {
+    progress('prepare', 0, 'Reading the files');
+    stageFiles(await readRefs(m.refs, f => progress('prepare', 0.5 * f, 'Reading the files'), cancelled));
+    for (const [r, id] of Object.entries(m.assignment)) if (id && !state.series.has(id)) throw new Error('The ' + r + ' series could not be read');
+    const info = await run(m.assignment, { ...m.options, quiet: true });
+    const R = state.result, files = [];
+    const add = what => { const f = exportFile(what); files.push({ name: f.name, bytes: f.bytes.buffer }); if (f.sidecar) files.push({ name: f.sidecar.name, text: f.sidecar.text }); };
+    for (const r of R.results) add('seg:' + r.cfg.id);
+    if (m.save.brain && info.brainUsed) add('brain');
+    if (m.save.inputs) for (const r of info.roles) add('input:' + r);
+    if (m.save.review) {
+      const show = c => { const has = r => R.onRef[r]; const own = c.inputChannels.filter(has); const list = ['T1c', 'FLAIR'].filter(r => own.includes(r)); return (list.length ? list : own).slice(0, 2); };
+      const png = await reviewPicture({
+        dims: R.grid.dims, affine: R.grid.affine, spacing: G.spacing(R.grid.affine), images: R.onRef, brain: R.brain, useBrain: info.brainUsed, title: m.title, colors: { 1: [255, 210, 63], 2: [255, 77, 77], 3: [80, 160, 255], 4: [120, 230, 140] },
+        models: R.results.map(r => { const g = regionsFor(r.cfg); return { name: r.cfg.short || r.cfg.name, seg: r.seg, labels: r.cfg.labels, pick: [g.enh, g.core, g.whole, r.cfg.labels.map(l => l.value)].filter(Boolean), roles: show(r.cfg), text: r.comps.map(c => c.name + ' ' + c.cm3.toFixed(2) + ' cm3').join(', ') }; }),
+      });
+      files.push({ name: 'review.png', bytes: png.buffer });
+    }
+    post('batchResult', { id: m.id, files, info }, files.filter(f => f.bytes).map(f => f.bytes));
+  } finally { state.series.clear(); state.parsedDicom = []; state.result = null; }
 }
 
 loadOrt(BASE).catch(() => {});
